@@ -12,6 +12,9 @@ import (
 )
 
 func TestIssueFeatures(t *testing.T) {
+	issueFieldsWithRelationships := `{"data":{"Issue":{"fields":[{"name":"title"},{"name":"body"},{"name":"blockedBy"}]}}}`
+	issueFieldsWithoutRelationships := `{"data":{"Issue":{"fields":[{"name":"title"},{"name":"body"}]}}}`
+
 	tests := []struct {
 		name          string
 		hostname      string
@@ -23,7 +26,8 @@ func TestIssueFeatures(t *testing.T) {
 			name:     "github.com",
 			hostname: "github.com",
 			wantFeatures: IssueFeatures{
-				ActorIsAssignable: true,
+				ApiActorsSupported:          true,
+				IssueRelationshipsSupported: true,
 			},
 			wantErr: false,
 		},
@@ -31,15 +35,32 @@ func TestIssueFeatures(t *testing.T) {
 			name:     "ghec data residency (ghe.com)",
 			hostname: "stampname.ghe.com",
 			wantFeatures: IssueFeatures{
-				ActorIsAssignable: true,
+				ApiActorsSupported:          true,
+				IssueRelationshipsSupported: true,
 			},
 			wantErr: false,
 		},
 		{
-			name:     "GHE",
+			name:     "GHE with relationship support",
 			hostname: "git.my.org",
+			queryResponse: map[string]string{
+				`query Issue_fields`: issueFieldsWithRelationships,
+			},
 			wantFeatures: IssueFeatures{
-				ActorIsAssignable: false,
+				ApiActorsSupported:          false,
+				IssueRelationshipsSupported: true,
+			},
+			wantErr: false,
+		},
+		{
+			name:     "GHE without relationship support",
+			hostname: "git.my.org",
+			queryResponse: map[string]string{
+				`query Issue_fields`: issueFieldsWithoutRelationships,
+			},
+			wantFeatures: IssueFeatures{
+				ApiActorsSupported:          false,
+				IssueRelationshipsSupported: false,
 			},
 			wantErr: false,
 		},
@@ -424,6 +445,18 @@ func TestAdvancedIssueSearchSupport(t *testing.T) {
 	withIssueAdvanced := `{"data":{"SearchType":{"enumValues":[{"name":"ISSUE"},{"name":"ISSUE_ADVANCED"},{"name":"REPOSITORY"},{"name":"USER"},{"name":"DISCUSSION"}]}}}`
 	withoutIssueAdvanced := `{"data":{"SearchType":{"enumValues":[{"name":"ISSUE"},{"name":"REPOSITORY"},{"name":"USER"},{"name":"DISCUSSION"}]}}}`
 
+	// Dotcom hosts (github.com and ghe.com data residency) additionally expose
+	// ISSUE_SEMANTIC and ISSUE_HYBRID on the SearchType enum. Single-tenant GHES
+	// does not.
+	withIssueAdvancedAndSemantic := `{"data":{"SearchType":{"enumValues":[{"name":"ISSUE"},{"name":"ISSUE_ADVANCED"},{"name":"ISSUE_SEMANTIC"},{"name":"ISSUE_HYBRID"},{"name":"REPOSITORY"},{"name":"USER"},{"name":"DISCUSSION"}]}}}`
+
+	dotcomSupported := SearchFeatures{
+		AdvancedIssueSearchAPI:      true,
+		AdvancedIssueSearchAPIOptIn: true,
+		SemanticSearch:              true,
+		HybridSearch:                true,
+	}
+
 	tests := []struct {
 		name         string
 		hostname     string
@@ -431,48 +464,26 @@ func TestAdvancedIssueSearchSupport(t *testing.T) {
 		wantFeatures SearchFeatures
 	}{
 		{
-			name:     "github.com, before ISSUE_ADVANCED cleanup",
+			name:     "github.com",
 			hostname: "github.com",
 			httpStubs: func(reg *httpmock.Registry) {
 				reg.Register(
 					httpmock.GraphQL(`query SearchType_enumValues\b`),
-					httpmock.StringResponse(withIssueAdvanced),
+					httpmock.StringResponse(withIssueAdvancedAndSemantic),
 				)
 			},
-			wantFeatures: advancedIssueSearchSupportedAsOptIn,
+			wantFeatures: dotcomSupported,
 		},
 		{
-			name:     "github.com, after ISSUE_ADVANCED cleanup",
-			hostname: "github.com",
-			httpStubs: func(reg *httpmock.Registry) {
-				reg.Register(
-					httpmock.GraphQL(`query SearchType_enumValues\b`),
-					httpmock.StringResponse(withoutIssueAdvanced),
-				)
-			},
-			wantFeatures: advancedIssueSearchSupportedAsOnlyBackend,
-		},
-		{
-			name:     "ghec data residency (ghe.com), before ISSUE_ADVANCED cleanup",
+			name:     "ghec data residency (ghe.com)",
 			hostname: "stampname.ghe.com",
 			httpStubs: func(reg *httpmock.Registry) {
 				reg.Register(
 					httpmock.GraphQL(`query SearchType_enumValues\b`),
-					httpmock.StringResponse(withIssueAdvanced),
+					httpmock.StringResponse(withIssueAdvancedAndSemantic),
 				)
 			},
-			wantFeatures: advancedIssueSearchSupportedAsOptIn,
-		},
-		{
-			name:     "ghec data residency (ghe.com), after ISSUE_ADVANCED cleanup",
-			hostname: "stampname.ghe.com",
-			httpStubs: func(reg *httpmock.Registry) {
-				reg.Register(
-					httpmock.GraphQL(`query SearchType_enumValues\b`),
-					httpmock.StringResponse(withoutIssueAdvanced),
-				)
-			},
-			wantFeatures: advancedIssueSearchSupportedAsOnlyBackend,
+			wantFeatures: dotcomSupported,
 		},
 		{
 			name:     "GHE 3.18, before ISSUE_ADVANCED cleanup",
@@ -759,6 +770,50 @@ func TestReleaseFeatures(t *testing.T) {
 			features, err := detector.ReleaseFeatures()
 			require.NoError(t, err)
 			require.Equal(t, tt.wantFeatures, features)
+		})
+	}
+}
+
+func TestAuthFeatures(t *testing.T) {
+	tests := []struct {
+		hostname         string
+		installedVersion string
+		metaStatus       int
+		wantExpiring     bool
+		wantErr          bool
+	}{
+		{hostname: "github.com", wantExpiring: true},
+		{hostname: "tenant.ghe.com", wantExpiring: true},
+		{hostname: "github.example.com", installedVersion: "3.19.0"},
+		{hostname: "github.example.com", installedVersion: "3.22.999"},
+		{hostname: "github.example.com", installedVersion: "3.23.0", wantExpiring: true},
+		{hostname: "github.example.com", installedVersion: "3.24.0", wantExpiring: true},
+		{hostname: "github.example.com", installedVersion: "invalid", wantErr: true},
+		{hostname: "github.example.com", wantErr: true},
+		{hostname: "github.example.com", metaStatus: http.StatusServiceUnavailable, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.hostname+"/"+tt.installedVersion, func(t *testing.T) {
+			reg := &httpmock.Registry{}
+			defer reg.Verify(t)
+			if tt.installedVersion != "" || tt.wantErr {
+				response := httpmock.JSONResponse(map[string]string{"installed_version": tt.installedVersion})
+				if tt.metaStatus != 0 {
+					response = httpmock.StatusStringResponse(tt.metaStatus, `{"message":"Service Unavailable"}`)
+				}
+				reg.Register(
+					httpmock.WithHost(httpmock.REST("GET", "api/v3/meta"), tt.hostname),
+					response,
+				)
+			}
+
+			features, err := NewDetector(&http.Client{Transport: reg}, tt.hostname).AuthFeatures()
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantExpiring, features.ExpiringTokens)
 		})
 	}
 }

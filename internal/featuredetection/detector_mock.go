@@ -36,6 +36,10 @@ func (md *DisabledDetectorMock) ActionsFeatures() (ActionsFeatures, error) {
 	return ActionsFeatures{}, nil
 }
 
+func (md *DisabledDetectorMock) AuthFeatures() (AuthFeatures, error) {
+	return AuthFeatures{}, nil
+}
+
 type EnabledDetectorMock struct{}
 
 func (md *EnabledDetectorMock) IssueFeatures() (IssueFeatures, error) {
@@ -74,6 +78,10 @@ func (md *EnabledDetectorMock) ActionsFeatures() (ActionsFeatures, error) {
 	}, nil
 }
 
+func (md *EnabledDetectorMock) AuthFeatures() (AuthFeatures, error) {
+	return AuthFeatures{ExpiringTokens: true}, nil
+}
+
 type AdvancedIssueSearchDetectorMock struct {
 	EnabledDetectorMock
 	searchFeatures SearchFeatures
@@ -98,5 +106,17 @@ func AdvancedIssueSearchSupportedAsOptIn() *AdvancedIssueSearchDetectorMock {
 func AdvancedIssueSearchSupportedAsOnlyBackend() *AdvancedIssueSearchDetectorMock {
 	return &AdvancedIssueSearchDetectorMock{
 		searchFeatures: advancedIssueSearchSupportedAsOnlyBackend,
+	}
+}
+
+func SemanticSearchSupported() *AdvancedIssueSearchDetectorMock {
+	return &AdvancedIssueSearchDetectorMock{
+		searchFeatures: semanticSearchSupported,
+	}
+}
+
+func SemanticSearchUnsupported() *AdvancedIssueSearchDetectorMock {
+	return &AdvancedIssueSearchDetectorMock{
+		searchFeatures: semanticSearchUnsupported,
 	}
 }
